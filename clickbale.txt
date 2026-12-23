@@ -1,0 +1,883 @@
+#include "mainwindow.h"
+#include "./ui_mainwindow.h"
+
+#include <QFrame>
+#include <QProgressBar>
+#include <QSerialPort>
+#include <QDebug>
+#include <QPushButton>
+#include <QPainter>
+#include <QLabel>
+
+#include <QtCharts/QChart>
+#include <QtCharts/QChartView>
+#include <QtCharts/QLineSeries>
+#include <QtCharts/QValueAxis>
+
+// =====================================================
+// CONSTRUCTOR
+// =====================================================
+
+MainWindow::MainWindow(QWidget *parent)
+    : QMainWindow(parent)
+    , ui(new Ui::MainWindow)
+    , serialPort(new QSerialPort(this))
+    , originalProgressBar5Value(0)
+    , originalLine2Hidden(false)
+    , originalLine17Hidden(false)
+{
+    ui->setupUi(this);
+
+    // GRAPH BUTTON CONNECTION
+
+    connect(ui->pushButtonGraph,
+            &QPushButton::clicked,
+            this,
+            &MainWindow::openGraphWindow);
+
+    // FIRST LABEL SETTINGS
+
+    ui->labelStatus->setText("ab");
+    ui->labelStatus->setTextFormat(Qt::RichText);
+
+    ui->labelStatus->setTextInteractionFlags(
+        Qt::LinksAccessibleByMouse);
+
+    ui->labelStatus->setOpenExternalLinks(false);
+    ui->labelStatus->setStyleSheet("color: white;");
+    ui->labelStatus->setCursor(Qt::PointingHandCursor);
+
+    // SECOND LABEL SETTINGS
+
+    ui->labelOutput->clear();
+
+    // CLICK XY TO DISPLAY HIGH IN SECOND LABEL
+
+    connect(ui->labelStatus,
+            &QLabel::linkActivated,
+            this,
+            [this](const QString &)
+            {
+                ui->labelOutput->setText("HIGH");
+                ui->labelOutput->setStyleSheet(
+                    "QLabel { color: red; }");
+            });
+
+    // SAVE ORIGINAL UI STYLES
+
+    originalFrame8Style = ui->frame_8->styleSheet();
+    originalFrame2Style = ui->frame_2->styleSheet();
+    originalFrame3Style = ui->frame_3->styleSheet();
+    originalFrame4Style = ui->frame_4->styleSheet();
+
+    originalLine15Style = ui->line_15->styleSheet();
+
+    originalFrame6Style = ui->frame_6->styleSheet();
+    originalFrame7Style = ui->frame_7->styleSheet();
+
+    originalLine9Style = ui->line_9->styleSheet();
+    originalLine13Style = ui->line_13->styleSheet();
+
+    originalLabel4Style = ui->label_4->styleSheet();
+
+    originalLine2Style = ui->line_2->styleSheet();
+    originalLine5Style = ui->line_5->styleSheet();
+
+    originalLine17Style = ui->line_17->styleSheet();
+    originalLine16Style = ui->line_16->styleSheet();
+
+    originalProgressBarStyle = ui->progressBar->styleSheet();
+    originalProgressBar2Style = ui->progressBar_2->styleSheet();
+    originalProgressBar3Style = ui->progressBar_3->styleSheet();
+    originalProgressBar4Style = ui->progressBar_4->styleSheet();
+
+    originalLine14Style = ui->line_14->styleSheet();
+    originalLine19Style = ui->line_19->styleSheet();
+
+    originalProgressBar5Value = ui->progressBar_5->value();
+
+    originalLine2Hidden = ui->line_2->isHidden();
+    originalLine17Hidden = ui->line_17->isHidden();
+
+    originalLine14Position = ui->line_14->pos();
+
+    openSerialPort();
+
+    updateOutput();
+}
+
+
+// =====================================================
+// OPEN LIVE GRAPH WINDOW
+// X AXIS = ABC
+// Y AXIS = BYTE 3 (XYZ)
+// =====================================================
+
+void MainWindow::openGraphWindow()
+{
+    if (graphWindow)
+    {
+        graphWindow->show();
+        graphWindow->raise();
+        graphWindow->activateWindow();
+        return;
+    }
+
+    graphSeries = new QLineSeries();
+
+    QChart *chart = new QChart();
+
+    chart->addSeries(graphSeries);
+    chart->setTitle("Live ABC vs XYZ Graph");
+    chart->legend()->hide();
+
+    // X AXIS - ABC
+
+    QValueAxis *axisX = new QValueAxis();
+
+    axisX->setTitleText("ABC");
+    axisX->setRange(0, 1);
+    axisX->setTickCount(2);
+    axisX->setLabelFormat("%d");
+
+    // Y AXIS - BYTE 3
+
+    QValueAxis *axisY = new QValueAxis();
+
+    axisY->setTitleText("XYZ (Byte 3)");
+    axisY->setRange(0, 255);
+    axisY->setTickCount(6);
+    axisY->setLabelFormat("%d");
+
+    chart->addAxis(axisX, Qt::AlignBottom);
+    chart->addAxis(axisY, Qt::AlignLeft);
+
+    graphSeries->attachAxis(axisX);
+    graphSeries->attachAxis(axisY);
+
+    graphWindow = new QChartView(chart);
+
+    graphWindow->setWindowTitle("Live ABC - XYZ Graph");
+    graphWindow->setRenderHint(QPainter::Antialiasing);
+
+    graphWindow->resize(800, 600);
+    graphWindow->setWindowFlag(Qt::Window);
+
+    if (currentAbcValue >= 0 && currentByte3 >= 0)
+    {
+        graphSeries->append(
+            currentAbcValue,
+            currentByte3);
+    }
+
+    graphWindow->show();
+}
+
+
+// =====================================================
+// OPEN UART
+// =====================================================
+
+void MainWindow::openSerialPort()
+{
+    serialPort->setPortName("COM3");
+
+    serialPort->setBaudRate(QSerialPort::Baud9600);
+    serialPort->setDataBits(QSerialPort::Data8);
+    serialPort->setParity(QSerialPort::NoParity);
+    serialPort->setStopBits(QSerialPort::OneStop);
+    serialPort->setFlowControl(QSerialPort::NoFlowControl);
+
+    connect(serialPort,
+            &QSerialPort::readyRead,
+            this,
+            &MainWindow::readSerialData);
+
+    if (serialPort->open(QIODevice::ReadOnly))
+    {
+        qDebug() << "UART Opened";
+        qDebug() << "Packet size: 8 bytes";
+        qDebug() << "Byte 0 = Command ID";
+        qDebug() << "Byte 1 to 7 = Data";
+    }
+    else
+    {
+        qDebug() << "UART Error:"
+                 << serialPort->errorString();
+    }
+}
+
+
+// =====================================================
+// READ UART - 8 BYTE PACKET
+// =====================================================
+
+void MainWindow::readSerialData()
+{
+    receivedData.append(serialPort->readAll());
+
+    while (receivedData.size() >= 8)
+    {
+        quint8 commandId =
+            static_cast<quint8>(
+                static_cast<unsigned char>(receivedData.at(0)));
+
+        quint8 bytes[7];
+
+        for (int i = 0; i < 7; ++i)
+        {
+            bytes[i] =
+                static_cast<quint8>(
+                    static_cast<unsigned char>(
+                        receivedData.at(i + 1)));
+        }
+
+        receivedData.remove(0, 8);
+
+        qDebug() << "Command ID:" << commandId;
+
+        for (int i = 0; i < 7; ++i)
+        {
+            qDebug().noquote()
+                << "Byte" << (i + 1)
+                << "HEX:"
+                << QString("0x%1")
+                       .arg(bytes[i], 2, 16, QChar('0'))
+                       .toUpper();
+
+            qDebug().noquote()
+                << "Byte" << (i + 1)
+                << "BIN:"
+                << QString("%1")
+                       .arg(bytes[i], 8, 2, QChar('0'));
+        }
+
+        processReceivedBytes(
+            commandId,
+            bytes[0],
+            bytes[1],
+            bytes[2],
+            bytes[3],
+            bytes[4],
+            bytes[5],
+            bytes[6]
+        );
+    }
+}
+
+
+// =====================================================
+// PROCESS COMMAND AND SEVEN BYTES
+// =====================================================
+
+void MainWindow::processReceivedBytes(
+    quint8 commandId,
+    quint8 byte1,
+    quint8 byte2,
+    quint8 byte3,
+    quint8 byte4,
+    quint8 byte5,
+    quint8 byte6,
+    quint8 byte7)
+{
+    if (commandId != 0 && commandId != 1)
+    {
+        qDebug() << "Invalid command ID:" << commandId;
+        return;
+    }
+
+    currentCommandId = commandId;
+
+    // BYTE 1
+
+    currentAbcValue = (byte1 >> 0) & 0x01;
+    currentDefValue = (byte1 >> 1) & 0x01;
+    currentghiValue = (byte1 >> 2) & 0x03;
+    currentJklValue = (byte1 >> 4) & 0x03;
+
+    // BYTE 2
+
+    currentMnoValue = (byte2 >> 0) & 0x1F;
+    currentPqrValue = (byte2 >> 5) & 0x07;
+
+    // BYTE 3 TO BYTE 7
+
+    currentByte3 = byte3;
+    currentByte4 = byte4;
+    currentByte5 = byte5;
+    currentByte6 = byte6;
+    currentByte7 = byte7;
+
+    // UPDATE LIVE GRAPH
+
+    if (graphSeries != nullptr)
+    {
+        graphSeries->append(
+            currentAbcValue,
+            currentByte3);
+
+        if (graphSeries->count() > 1000)
+        {
+            graphSeries->remove(0);
+        }
+    }
+
+    updateOutput();
+}
+
+
+// =====================================================
+// RESET UI
+// =====================================================
+
+void MainWindow::resetOutput()
+{
+    ui->frame_8->setStyleSheet(originalFrame8Style);
+    ui->frame_2->setStyleSheet(originalFrame2Style);
+    ui->frame_3->setStyleSheet(originalFrame3Style);
+    ui->frame_4->setStyleSheet(originalFrame4Style);
+
+    ui->line_15->setStyleSheet(originalLine15Style);
+
+    ui->frame_6->setStyleSheet(originalFrame6Style);
+    ui->frame_7->setStyleSheet(originalFrame7Style);
+
+    ui->line_9->setStyleSheet(originalLine9Style);
+    ui->line_13->setStyleSheet(originalLine13Style);
+
+    ui->label_4->setStyleSheet(originalLabel4Style);
+
+    ui->line_2->setStyleSheet(originalLine2Style);
+    ui->line_5->setStyleSheet(originalLine5Style);
+
+    ui->line_17->setStyleSheet(originalLine17Style);
+    ui->line_16->setStyleSheet(originalLine16Style);
+
+    ui->progressBar->setStyleSheet(originalProgressBarStyle);
+    ui->progressBar_2->setStyleSheet(originalProgressBar2Style);
+    ui->progressBar_3->setStyleSheet(originalProgressBar3Style);
+    ui->progressBar_4->setStyleSheet(originalProgressBar4Style);
+
+    ui->line_14->setStyleSheet(originalLine14Style);
+    ui->line_19->setStyleSheet(originalLine19Style);
+
+    ui->progressBar_5->setValue(originalProgressBar5Value);
+
+    ui->line_2->setHidden(originalLine2Hidden);
+    ui->line_17->setHidden(originalLine17Hidden);
+
+    ui->line_14->move(originalLine14Position);
+
+    // RESET FIRST LABEL
+
+    ui->labelStatus->setText("ab");
+    ui->labelStatus->setStyleSheet("color: white;");
+
+    // RESET SECOND LABEL
+
+    ui->labelOutput->clear();
+}
+
+
+// =====================================================
+// UPDATE OUTPUT
+// =====================================================
+
+void MainWindow::updateOutput()
+{
+    resetOutput();
+
+    if (currentCommandId == 0)
+    {
+        qDebug() << "Executing COMMAND A";
+        applyCommandA();
+    }
+    else if (currentCommandId == 1)
+    {
+        qDebug() << "Executing COMMAND B";
+        applyCommandB();
+    }
+}
+
+
+// =====================================================
+// COMMAND A CONDITIONS
+// =====================================================
+
+void MainWindow::applyCommandA()
+{
+    // ABC : BYTE 1 D0
+
+    if (currentAbcValue == 0)
+    {
+        ui->frame_8->setStyleSheet(
+            "QFrame { border: 2px solid green; }");
+        ui->line_15->setStyleSheet(
+            "QFrame { background-color: green; }");
+    }
+    else if (currentAbcValue == 1)
+    {
+        ui->frame_8->setStyleSheet(
+            "QFrame { border: 2px solid red; }");
+        ui->line_15->setStyleSheet(
+            "QFrame { background-color: red; }");
+    }
+
+    // DEF : BYTE 1 D1
+
+    if (currentDefValue == 0)
+    {
+        ui->frame_2->setStyleSheet(
+            "QFrame { border: 2px solid green; }");
+        ui->frame_3->setStyleSheet(
+            "QFrame { border: 2px solid green; }");
+    }
+    else if (currentDefValue == 1)
+    {
+        ui->frame_2->setStyleSheet(
+            "QFrame { border: 2px solid red; }");
+        ui->frame_4->setStyleSheet(
+            "QFrame { border: 2px solid red; }");
+    }
+
+    // GHI : BYTE 1 D2,D3
+
+    if (currentghiValue == 0)
+    {
+        ui->frame_6->setStyleSheet(
+            "QFrame { border: 2px solid green; }");
+        ui->line_9->setStyleSheet(
+            "QFrame { background-color: green; }");
+    }
+    else if (currentghiValue == 1)
+    {
+        ui->frame_7->setStyleSheet(
+            "QFrame { border: 2px solid green; }");
+        ui->line_13->setStyleSheet(
+            "QFrame { background-color: red; }");
+    }
+    else if (currentghiValue == 2)
+    {
+        ui->label_4->setStyleSheet(
+            "QLabel { border: 2px solid green; }");
+
+        ui->line_2->hide();
+
+        ui->line_5->setStyleSheet(
+            "QFrame { background-color: green; }");
+
+        // SAME LABEL: AB CHANGES TO CLICKABLE XY
+
+        ui->labelStatus->setText(
+            "<a href='xy' style='color:red; text-decoration:none;'>xy</a>");
+    }
+    else if (currentghiValue == 3)
+    {
+        ui->line_17->hide();
+        ui->line_16->setStyleSheet(
+            "QFrame { background-color: green; }");
+    }
+
+    // JKL : BYTE 1 D4,D5
+
+    if (currentJklValue == 0)
+    {
+        ui->line_14->setStyleSheet(
+            "QFrame { background-color: green; }");
+    }
+    else if (currentJklValue == 1)
+    {
+        ui->progressBar_5->setValue(50);
+
+        ui->line_14->setStyleSheet(
+            "QFrame { background-color: green; }");
+
+        int progressWidth =
+            ui->progressBar_5->contentsRect().width();
+
+        int targetX =
+            ui->progressBar_5->mapTo(
+                ui->line_14->parentWidget(),
+                QPoint(progressWidth / 2, 0)).x();
+
+        ui->line_14->move(
+            targetX,
+            originalLine14Position.y());
+    }
+    else if (currentJklValue == 2)
+    {
+        ui->progressBar_4->setStyleSheet(
+            "QProgressBar::chunk { background-color: red; }");
+    }
+    else if (currentJklValue == 3)
+    {
+        ui->progressBar_3->setStyleSheet(
+            "QProgressBar::chunk { background-color: red; }");
+    }
+
+    // MNO : BYTE 2 D0-D4
+
+    switch (currentMnoValue)
+    {
+        case 0:
+            ui->frame_8->setStyleSheet(
+                "QFrame { border: 2px solid blue; }");
+            break;
+
+        case 1:
+            ui->frame_2->setStyleSheet(
+                "QFrame { border: 2px solid yellow; }");
+            break;
+
+        case 2:
+            ui->frame_3->setStyleSheet(
+                "QFrame { border: 2px solid cyan; }");
+            break;
+
+        case 3:
+            ui->frame_4->setStyleSheet(
+                "QFrame { border: 2px solid magenta; }");
+            break;
+
+        case 4:
+            ui->frame_6->setStyleSheet(
+                "QFrame { border: 2px solid orange; }");
+            break;
+
+        case 5:
+            ui->frame_7->setStyleSheet(
+                "QFrame { border: 2px solid purple; }");
+            break;
+
+        case 6:
+            ui->line_15->setStyleSheet(
+                "QFrame { background-color: blue; }");
+            break;
+
+        case 7:
+            ui->line_9->setStyleSheet(
+                "QFrame { background-color: orange; }");
+            break;
+
+        default:
+            break;
+    }
+
+    // PQR : BYTE 2 D5-D7
+
+    switch (currentPqrValue)
+    {
+        case 0:
+            ui->line_13->setStyleSheet(
+                "QFrame { background-color: blue; }");
+            break;
+
+        case 1:
+            ui->line_5->setStyleSheet(
+                "QFrame { background-color: red; }");
+            break;
+
+        case 2:
+            ui->line_16->setStyleSheet(
+                "QFrame { background-color: yellow; }");
+            break;
+
+        case 3:
+            ui->line_17->hide();
+            break;
+
+        case 4:
+            ui->label_4->setStyleSheet(
+                "QLabel { border: 2px solid red; }");
+            break;
+
+        case 5:
+            ui->progressBar->setStyleSheet(
+                "QProgressBar::chunk { background-color: blue; }");
+            break;
+
+        case 6:
+            ui->progressBar_2->setStyleSheet(
+                "QProgressBar::chunk { background-color: yellow; }");
+            break;
+
+        case 7:
+            ui->progressBar_3->setStyleSheet(
+                "QProgressBar::chunk { background-color: purple; }");
+            break;
+
+        default:
+            break;
+    }
+
+    // BYTE 3
+
+    switch (currentByte3)
+    {
+        case 0x01:
+            ui->frame_8->setStyleSheet(
+                "QFrame { border: 2px solid orange; }");
+            break;
+
+        case 0x02:
+            ui->line_15->setStyleSheet(
+                "QFrame { background-color: orange; }");
+            break;
+
+        default:
+            break;
+    }
+
+    // BYTE 4
+
+    switch (currentByte4)
+    {
+        case 0x01:
+            ui->frame_2->setStyleSheet(
+                "QFrame { border: 2px solid cyan; }");
+            break;
+
+        case 0x02:
+            ui->frame_3->setStyleSheet(
+                "QFrame { border: 2px solid cyan; }");
+            break;
+
+        default:
+            break;
+    }
+
+    // BYTE 5
+
+    switch (currentByte5)
+    {
+        case 0x01:
+            ui->frame_6->setStyleSheet(
+                "QFrame { border: 2px solid yellow; }");
+            break;
+
+        case 0x02:
+            ui->frame_7->setStyleSheet(
+                "QFrame { border: 2px solid yellow; }");
+            break;
+
+        default:
+            break;
+    }
+
+    // BYTE 6
+
+    switch (currentByte6)
+    {
+        case 0x01:
+            ui->line_9->setStyleSheet(
+                "QFrame { background-color: blue; }");
+            break;
+
+        case 0x02:
+            ui->line_13->setStyleSheet(
+                "QFrame { background-color: blue; }");
+            break;
+
+        default:
+            break;
+    }
+
+    // BYTE 7
+
+    switch (currentByte7)
+    {
+        case 0x01:
+            ui->progressBar_2->setStyleSheet(
+                "QProgressBar::chunk { background-color: red; }");
+            break;
+
+        case 0x02:
+            ui->progressBar_4->setStyleSheet(
+                "QProgressBar::chunk { background-color: blue; }");
+            break;
+
+        default:
+            break;
+    }
+}
+
+
+// =====================================================
+// COMMAND B CONDITIONS
+// =====================================================
+
+void MainWindow::applyCommandB()
+{
+    // ABC : BYTE 1 D0
+
+    if (currentAbcValue == 0)
+    {
+        ui->frame_8->setStyleSheet(
+            "QFrame { border: 2px solid green; }");
+        ui->line_15->setStyleSheet(
+            "QFrame { background-color: green; }");
+    }
+    else if (currentAbcValue == 1)
+    {
+        ui->frame_8->setStyleSheet(
+            "QFrame { border: 2px solid red; }");
+        ui->line_15->setStyleSheet(
+            "QFrame { background-color: red; }");
+    }
+
+    // DEF : BYTE 1 D1
+
+    if (currentDefValue == 0)
+    {
+        ui->frame_2->setStyleSheet(
+            "QFrame { border: 2px solid green; }");
+        ui->frame_3->setStyleSheet(
+            "QFrame { border: 2px solid green; }");
+    }
+    else if (currentDefValue == 1)
+    {
+        ui->frame_2->setStyleSheet(
+            "QFrame { border: 2px solid red; }");
+        ui->frame_4->setStyleSheet(
+            "QFrame { border: 2px solid red; }");
+    }
+
+    // GHI : BYTE 1 D2,D3
+
+    if (currentghiValue == 0)
+    {
+        ui->frame_6->setStyleSheet(
+            "QFrame { border: 2px solid green; }");
+        ui->line_9->setStyleSheet(
+            "QFrame { background-color: green; }");
+    }
+    else if (currentghiValue == 1)
+    {
+        ui->frame_7->setStyleSheet(
+            "QFrame { border: 2px solid green; }");
+        ui->line_13->setStyleSheet(
+            "QFrame { background-color: red; }");
+    }
+    else if (currentghiValue == 2)
+    {
+        ui->label_4->setStyleSheet(
+            "QLabel { border: 2px solid green; }");
+
+        ui->line_2->hide();
+
+        ui->line_5->setStyleSheet(
+            "QFrame { background-color: green; }");
+
+        // SAME LABEL: AB CHANGES TO CLICKABLE XY
+
+        ui->labelStatus->setText(
+            "<a href='xy' style='color:red; text-decoration:none;'>xy</a>");
+    }
+    else if (currentghiValue == 3)
+    {
+        ui->line_17->hide();
+        ui->line_16->setStyleSheet(
+            "QFrame { background-color: green; }");
+    }
+
+    // JKL : BYTE 1 D4,D5
+
+    if (currentJklValue == 0)
+    {
+        ui->line_14->setStyleSheet(
+            "QFrame { background-color: green; }");
+    }
+    else if (currentJklValue == 1)
+    {
+        ui->progressBar_5->setValue(50);
+
+        ui->line_14->setStyleSheet(
+            "QFrame { background-color: green; }");
+    }
+    else if (currentJklValue == 2)
+    {
+        ui->progressBar_4->setStyleSheet(
+            "QProgressBar::chunk { background-color: red; }");
+    }
+    else if (currentJklValue == 3)
+    {
+        ui->progressBar_3->setStyleSheet(
+            "QProgressBar::chunk { background-color: red; }");
+    }
+
+    // MNO : BYTE 2 D0-D4
+
+    switch (currentMnoValue)
+    {
+        case 0:
+        case 1:
+        case 2:
+        case 3:
+        case 4:
+        case 5:
+        case 6:
+        case 7:
+        case 8:
+        case 9:
+        case 10:
+        case 11:
+        case 12:
+        case 13:
+        case 14:
+        case 15:
+        case 16:
+        case 17:
+        case 18:
+        case 19:
+        case 20:
+        case 21:
+        case 22:
+        case 23:
+        case 24:
+        case 25:
+        case 26:
+        case 27:
+        case 28:
+        case 29:
+        case 30:
+        case 31:
+            break;
+
+        default:
+            break;
+    }
+
+    // PQR : BYTE 2 D5-D7
+
+    switch (currentPqrValue)
+    {
+        case 0:
+        case 1:
+        case 2:
+        case 3:
+        case 4:
+        case 5:
+        case 6:
+        case 7:
+            break;
+
+        default:
+            break;
+    }
+
+    // BYTE 3 TO BYTE 7
+}
+
+
+// =====================================================
+// DESTRUCTOR
+// =====================================================
+
+MainWindow::~MainWindow()
+{
+    if (serialPort->isOpen())
+        serialPort->close();
+
+    delete graphWindow;
+    delete ui;
+}
